@@ -1,0 +1,185 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Mosquito alarm</title>
+<meta name="theme-color" content="#0d1220">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Inter+Tight:wght@600;700&family=Inter:wght@400;500&display=swap" rel="stylesheet">
+<style>
+:root{--bg:#0d1220;--panel:#161d30;--ink:#e8ecf5;--dim:#8d97b0;--accent:#ff4d3d;--ok:#5fd3a0;color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Inter,system-ui,sans-serif;min-height:100vh;display:flex;flex-direction:column;align-items:center;padding:24px 16px 40px}
+main{width:100%;max-width:480px}
+h1{font:700 32px/1.05 "Inter Tight",Inter,sans-serif;margin:8px 0 6px}
+p{margin:0 0 12px;color:var(--dim)}
+button{font:600 18px "Inter Tight",Inter,sans-serif;border:0;border-radius:14px;min-height:56px;width:100%;cursor:pointer}
+button:focus-visible,input:focus-visible{outline:3px solid var(--ok);outline-offset:2px}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<main>
+<style>
+#ring{width:min(70vw,280px);aspect-ratio:1;margin:20px auto;border-radius:50%;display:grid;place-items:center;text-align:center;background:radial-gradient(circle,#1c2540 55%,#11182a 56%);border:6px solid #27314d;transition:border-color .3s,box-shadow .3s}
+#ring.listen{border-color:var(--ok)}
+#ring.alarm{border-color:var(--accent);box-shadow:0 0 60px var(--accent);animation:pulse .5s infinite alternate}
+@keyframes pulse{to{box-shadow:0 0 15px var(--accent)}}
+#state{font:700 26px/1.1 "Inter Tight",sans-serif}
+#sub{font-size:14px;color:var(--dim);margin-top:6px}
+#go{background:var(--ok);color:#06140d}
+#go.on{background:#27314d;color:var(--ink)}
+.meter{height:10px;background:#1c2540;border-radius:6px;overflow:hidden;margin:16px 0 4px}
+.meter i{display:block;height:100%;width:0;background:var(--ok);transition:width .2s}
+.row{display:flex;justify-content:space-between;font-size:13px;color:var(--dim)}
+</style>
+<h1>Mosquito alarm</h1>
+<p>Put your phone near your pillow, then tap Start. Keep the screen on and the page open.</p>
+<div id="ring"><div><div id="state">Off</div><div id="sub">Tap Start to listen</div></div></div>
+<button id="go">Start listening</button>
+<div class="meter"><i id="bar"></i></div>
+<div class="row"><span id="freq">—</span><span>tone rise vs room noise</span></div>
+
+<style>
+section{background:var(--panel);border-radius:16px;padding:16px;margin-top:20px}
+h2{font:600 18px "Inter Tight",sans-serif;margin:0 0 10px}
+label{display:flex;justify-content:space-between;font-size:15px;margin-bottom:6px}
+input[type=range]{width:100%;height:44px;accent-color:var(--ok)}
+.chk{display:flex;align-items:center;gap:10px;min-height:44px}
+.chk input{width:22px;height:22px;accent-color:var(--ok)}
+ol{margin:0;padding-left:20px;font-size:15px}
+#log li{color:var(--ink)}
+#clear{background:#27314d;color:var(--ink);min-height:44px;font-size:15px;margin-top:10px}
+</style>
+<section>
+<h2>Settings</h2>
+<label for="sens"><span>Sensitivity</span><span id="sensv"></span></label>
+<input id="sens" type="range" min="1" max="10" step="1" value="5">
+<p style="font-size:13px">Turn it up if it misses mosquitoes. Turn it down if it goes off by itself.</p>
+<div class="chk"><input id="sound" type="checkbox" checked><label for="sound" style="margin:0">Beep when one is heard</label></div>
+<div class="chk"><input id="vib" type="checkbox" checked><label for="vib" style="margin:0">Vibrate (Android only)</label></div>
+</section>
+
+<section>
+<h2>Tonight's detections</h2>
+<ol id="log"></ol>
+<p id="none" style="margin:0">None yet.</p>
+<button id="clear">Clear list</button>
+</section>
+</main>
+
+<script>
+// ===== DETECTOR START =====
+// Pure logic: give it a power spectrum (linear, one value per frequency bin) and the
+// width of each bin in Hz. It compares each spectrum with a slowly learned picture of
+// the room's normal noise, and looks for a new sharp tone at 300-900 Hz that also has
+// a harmonic at twice its frequency (mosquito wingbeats always produce one).
+function makeDetector(o){
+  o=Object.assign({fmin:300,fmax:900,threshold:10,harmonic:4,prominence:8,need:4,window:6,warmup:20},o);
+  let bg=null,count=0;const hist=[];
+  const smooth=p=>p.map((_,i)=>((p[i-1]??p[i])+p[i]+(p[i+1]??p[i]))/3);
+  return {
+    opts:o,
+    reset(){hist.length=0},
+    process(power,df){
+      const s=smooth(Array.from(power,v=>v+1e-20));count++;
+      if(!bg)bg=s.slice();
+      const lo=Math.ceil(o.fmin/df),hi=Math.floor(o.fmax/df);
+      const ex=s.map((v,i)=>10*Math.log10(v/bg[i]));
+      let i0=lo;for(let i=lo;i<=hi;i++)if(ex[i]>ex[i0])i0=i;
+      const f0=i0*df,e0=ex[i0];
+      let eh=-99;for(let i=Math.ceil((2*f0-30)/df);i<=Math.floor((2*f0+30)/df)&&i<ex.length;i++)eh=Math.max(eh,ex[i]);
+      const band=s.slice(lo,hi+1).sort((a,b)=>a-b),med=band[band.length>>1];
+      const prom=10*Math.log10(s[i0]/med);
+      const warming=count<=o.warmup;
+      const hit=!warming&&e0>=o.threshold&&eh>=o.harmonic&&prom>=o.prominence;
+      hist.push(hit);if(hist.length>o.window)hist.shift();
+      const a=warming?0.3:(hit?0.002:0.02);
+      for(let i=0;i<bg.length;i++)bg[i]=(1-a)*bg[i]+a*s[i];
+      return {alarm:hist.filter(Boolean).length>=o.need,freq:f0,excess:e0,harm:eh,prom,hit,warming};
+    }
+  };
+}
+// ===== DETECTOR END =====
+
+{
+const $=id=>document.getElementById(id);
+const ring=$('ring'),state=$('state'),sub=$('sub'),go=$('go'),bar=$('bar');
+let ctx=null,stream=null,analyser=null,timer=null,det=null,wake=null,quietUntil=0;
+
+const thresholdFor=v=>16-v;   // sensitivity 1..10 -> threshold 15..6 dB
+const showSens=()=>{$('sensv').textContent=$('sens').value+' / 10'};
+try{for(const k of['sens','sound','vib']){const v=localStorage.getItem('mq_'+k);if(v!==null){if($(k).type==='checkbox')$(k).checked=v==='1';else $(k).value=v}}}catch(e){}
+const save=k=>{try{localStorage.setItem('mq_'+k,$(k).type==='checkbox'?($(k).checked?'1':'0'):$(k).value)}catch(e){}};
+['sens','sound','vib'].forEach(k=>$(k).addEventListener('change',()=>{save(k);showSens();if(det)det.opts.threshold=thresholdFor(+$('sens').value)}));
+$('sens').addEventListener('input',showSens);showSens();
+
+let log=[];try{log=JSON.parse(localStorage.getItem('mq_log')||'[]')}catch(e){}
+function drawLog(){
+  $('log').innerHTML='';
+  log.slice().reverse().forEach(t=>{const li=document.createElement('li');li.textContent=t;$('log').appendChild(li)});
+  $('none').style.display=log.length?'none':'block';
+}
+drawLog();
+$('clear').addEventListener('click',()=>{log=[];try{localStorage.removeItem('mq_log')}catch(e){}drawLog()});
+
+function setUI(mode,main,small){ring.className=mode;state.textContent=main;sub.textContent=small}
+
+function beep(){
+  if(!$('sound').checked||!ctx)return;
+  const t=ctx.currentTime,g=ctx.createGain(),osc=ctx.createOscillator();
+  osc.frequency.value=2500;osc.connect(g);g.connect(ctx.destination);
+  g.gain.setValueAtTime(0,t);
+  for(let k=0;k<4;k++){g.gain.setValueAtTime(0.5,t+k*0.25);g.gain.setValueAtTime(0,t+k*0.25+0.15)}
+  osc.start(t);osc.stop(t+1.1);
+}
+
+function tick(){
+  const db=new Float32Array(analyser.frequencyBinCount);
+  analyser.getFloatFrequencyData(db);
+  if(performance.now()<quietUntil)return;
+  const power=Array.from(db,v=>Number.isFinite(v)?10**(v/10):1e-20);
+  const r=det.process(power,ctx.sampleRate/analyser.fftSize);
+  bar.style.width=Math.max(0,Math.min(100,r.excess/20*100))+'%';
+  $('freq').textContent=Math.round(r.freq)+' Hz';
+  if(r.warming){setUI('listen','Learning','Stay quiet a few seconds');return}
+  if(r.alarm){
+    const time=new Date().toLocaleTimeString([], {hour:'2-digit',minute:'2-digit',second:'2-digit'});
+    setUI('alarm','Mosquito!','Heard near you at '+time);
+    log.push(time+'  (~'+Math.round(r.freq)+' Hz)');try{localStorage.setItem('mq_log',JSON.stringify(log.slice(-100)))}catch(e){}
+    drawLog();beep();
+    if($('vib').checked&&navigator.vibrate)navigator.vibrate([300,150,300,150,300]);
+    det.reset();quietUntil=performance.now()+15000;
+    setTimeout(()=>{if(stream)setUI('listen','Listening','Watching for the whine')},15000);
+  }else if(ring.className!=='alarm'){setUI('listen','Listening','Watching for the whine')}
+}
+
+async function start(){
+  try{
+    stream=await navigator.mediaDevices.getUserMedia({audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false}});
+  }catch(e){setUI('','No mic','Allow microphone access and try again');return}
+  ctx=new (window.AudioContext||window.webkitAudioContext)();
+  await ctx.resume();
+  analyser=ctx.createAnalyser();analyser.fftSize=4096;analyser.smoothingTimeConstant=0;
+  ctx.createMediaStreamSource(stream).connect(analyser);
+  det=makeDetector({threshold:thresholdFor(+$('sens').value)});
+  try{wake=await navigator.wakeLock?.request('screen')}catch(e){}
+  timer=setInterval(tick,250);
+  go.textContent='Stop';go.classList.add('on');
+  setUI('listen','Learning','Stay quiet a few seconds');
+}
+function stop(){
+  clearInterval(timer);timer=null;
+  stream?.getTracks().forEach(t=>t.stop());stream=null;
+  ctx?.close();ctx=null;
+  wake?.release?.();wake=null;
+  go.textContent='Start listening';go.classList.remove('on');bar.style.width='0';
+  setUI('','Off','Tap Start to listen');
+}
+go.addEventListener('click',()=>timer?stop():start());
+document.addEventListener('visibilitychange',async()=>{if(timer&&document.visibilityState==='visible'){try{wake=await navigator.wakeLock?.request('screen')}catch(e){}}});
+}
+</script>
+</body>
+</html>
